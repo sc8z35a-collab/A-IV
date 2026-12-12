@@ -1122,6 +1122,9 @@ private fun SetupWizardTab() {
                 Column {
                     Text("2. Shizuku 連携 (非Root · UID 2000)", color = OntuColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Text(shizuku.status.label, color = OntuColors.ReferenceCyan, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    if (shizuku.diagnosticText.isNotBlank()) {
+                        Text(shizuku.diagnosticText, color = OntuColors.TextMuted, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -1135,10 +1138,7 @@ private fun SetupWizardTab() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
-                        ShizukuBridge.refreshAndBind(context)
-                        if (shizuku.status == ShizukuStatus.PERMISSION_REQUIRED) {
-                            ShizukuBridge.requestPermission()
-                        }
+                        ShizukuBridge.connectOrRequestPermission(context)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = OntuColors.ReferenceCyan, contentColor = Color.Black)
                 ) {

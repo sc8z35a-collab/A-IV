@@ -107,6 +107,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        com.ontu.shizuku.ShizukuBridge.refreshAndBind(this)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingMediaIntent(intent)

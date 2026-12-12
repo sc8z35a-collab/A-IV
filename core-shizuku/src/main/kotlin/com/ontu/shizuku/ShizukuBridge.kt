@@ -24,7 +24,8 @@ enum class ShizukuStatus(val label: String) {
 data class ShizukuState(
     val status: ShizukuStatus = ShizukuStatus.NOT_RUNNING,
     val uid: Int = -1,
-    val lastCodecMessage: String = ""
+    val lastCodecMessage: String = "",
+    val diagnosticText: String = ""
 )
 
 /**
@@ -76,7 +77,11 @@ object ShizukuBridge {
             privilegedService = svc
             if (svc != null) {
                 val uid = runCatching { svc.uid }.getOrDefault(-1)
-                _state.value = _state.value.copy(status = ShizukuStatus.CONNECTED, uid = uid)
+                _state.value = _state.value.copy(
+                    status = ShizukuStatus.CONNECTED,
+                    uid = uid,
+                    diagnosticText = "Binder=OK · UserService=接続済 (UID=$uid)"
+                )
                 // Auto-grant DUMP & PROJECT_MEDIA for seamless zero-echo capture
                 runCatching { svc.grantAppPermissions(appPackageName) }
             }
@@ -84,7 +89,11 @@ object ShizukuBridge {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             privilegedService = null
-            _state.value = _state.value.copy(status = ShizukuStatus.NOT_RUNNING, uid = -1)
+            _state.value = _state.value.copy(
+                status = ShizukuStatus.NOT_RUNNING,
+                uid = -1,
+                diagnosticText = "UserService 切断 (再接続してください)"
+            )
         }
     }
 
@@ -94,7 +103,11 @@ object ShizukuBridge {
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         privilegedService = null
-        _state.value = _state.value.copy(status = ShizukuStatus.NOT_RUNNING, uid = -1)
+        _state.value = _state.value.copy(
+            status = ShizukuStatus.NOT_RUNNING,
+            uid = -1,
+            diagnosticText = "Shizuku Binder 切断"
+        )
     }
 
     private val permissionResultListener =
@@ -104,14 +117,17 @@ object ShizukuBridge {
             ) {
                 bindPrivilegedService()
             } else {
-                _state.value = _state.value.copy(status = ShizukuStatus.PERMISSION_REQUIRED)
+                _state.value = _state.value.copy(
+                    status = ShizukuStatus.PERMISSION_REQUIRED,
+                    diagnosticText = "Binder=OK · Shizuku権限が未承認です"
+                )
             }
         }
 
     fun init(context: Context) {
         appPackageName = context.packageName
         if (initialized) {
-            refreshAndBind()
+            refreshAndBind(context)
             return
         }
         initialized = true
@@ -122,47 +138,84 @@ object ShizukuBridge {
     }
 
     fun isShizukuAppInstalled(context: Context): Boolean {
-        return try {
-            context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
-            true
-        } catch (_: Throwable) {
-            false
+        val pkgs = listOf("moe.shizuku.privileged.api", "eu.darken.porter")
+        return pkgs.any { pkg ->
+            try {
+                context.packageManager.getPackageInfo(pkg, 0)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    /**
+     * One-tap user action from SETUP tab: checks binder, triggers permission dialog immediately
+     * if needed, or binds OntuPrivilegedService right away.
+     */
+    fun connectOrRequestPermission(context: Context) {
+        refreshAndBind(context)
+        if (_state.value.status == ShizukuStatus.PERMISSION_REQUIRED) {
+            requestPermission()
         }
     }
 
     fun refreshAndBind(context: Context? = null) {
-        if (!Shizuku.pingBinder()) {
-            val status = if (context != null && !isShizukuAppInstalled(context)) {
-                ShizukuStatus.NOT_INSTALLED
+        val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        if (!binderAlive) {
+            privilegedService = null
+            val installed = context == null || isShizukuAppInstalled(context)
+            val status = if (!installed) ShizukuStatus.NOT_INSTALLED else ShizukuStatus.NOT_RUNNING
+            val diag = if (!installed) {
+                "Binder=未受信 · Shizuku/Porter 未検出"
             } else {
-                ShizukuStatus.NOT_RUNNING
+                "Binder=未受信 · Shizuku起動後にONTUへ戻ると自動受信します"
             }
-            _state.value = _state.value.copy(status = status, uid = -1)
+            _state.value = _state.value.copy(status = status, uid = -1, diagnosticText = diag)
             return
         }
         if (Shizuku.isPreV11()) {
-            _state.value = _state.value.copy(status = ShizukuStatus.NOT_RUNNING)
+            _state.value = _state.value.copy(
+                status = ShizukuStatus.NOT_RUNNING,
+                diagnosticText = "Shizuku バージョンが古すぎます (v11+ が必要)"
+            )
             return
         }
-        if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-            bindPrivilegedService()
+        val shizukuVer = runCatching { Shizuku.getVersion() }.getOrDefault(-1)
+        val granted = runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }
+            .getOrDefault(false)
+        if (granted) {
+            bindPrivilegedService(shizukuVer)
         } else {
-            _state.value = _state.value.copy(status = ShizukuStatus.PERMISSION_REQUIRED)
+            _state.value = _state.value.copy(
+                status = ShizukuStatus.PERMISSION_REQUIRED,
+                diagnosticText = "Binder=OK (API v$shizukuVer) · ボタンを押して権限を許可してください"
+            )
         }
     }
 
     fun requestPermission() {
-        if (Shizuku.pingBinder() && !Shizuku.isPreV11()) {
-            Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
+        if (runCatching { Shizuku.pingBinder() }.getOrDefault(false) && !Shizuku.isPreV11()) {
+            runCatching { Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE) }
+                .onFailure { t ->
+                    _state.value = _state.value.copy(
+                        diagnosticText = "権限ダイアログ呼び出し失敗: ${t.message}"
+                    )
+                }
         }
     }
 
-    private fun bindPrivilegedService() {
-        if (privilegedService != null) {
+    private fun bindPrivilegedService(shizukuVer: Int = -1) {
+        val existing = privilegedService
+        if (existing != null && runCatching { existing.asBinder().pingBinder() }.getOrDefault(false)) {
             _state.value = _state.value.copy(status = ShizukuStatus.CONNECTED)
             return
         }
-        _state.value = _state.value.copy(status = ShizukuStatus.CONNECTING)
+        privilegedService = null
+        _state.value = _state.value.copy(
+            status = ShizukuStatus.CONNECTING,
+            diagnosticText = "Binder=OK${if (shizukuVer > 0) " (API v$shizukuVer)" else ""} · UserService 起動中..."
+        )
         try {
             val args = Shizuku.UserServiceArgs(
                 ComponentName(appPackageName, OntuPrivilegedService::class.java.name)
@@ -170,17 +223,21 @@ object ShizukuBridge {
                 .daemon(false)
                 .processNameSuffix("ontu_priv")
                 .debuggable(false)
-                .version(2)
+                .version(3)
             Shizuku.bindUserService(args, serviceConnection)
         } catch (t: Throwable) {
             _state.value = _state.value.copy(
                 status = ShizukuStatus.NOT_RUNNING,
-                lastCodecMessage = "Bind failed: ${t.message}"
+                lastCodecMessage = "Bind failed: ${t.message}",
+                diagnosticText = "UserService バインド失敗: ${t.javaClass.simpleName}: ${t.message}"
             )
         }
     }
 
-    fun isConnected(): Boolean = privilegedService != null
+    fun isConnected(): Boolean {
+        val svc = privilegedService ?: return false
+        return runCatching { svc.asBinder().pingBinder() }.getOrDefault(false)
+    }
 
     /**
      * Starts pure ROUTE_FLAG_LOOP_BACK exclusive system audio capture inside Shizuku UID 2000.
