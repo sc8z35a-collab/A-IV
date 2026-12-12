@@ -1,0 +1,3 @@
+-keep class rikka.shizuku.** { *; }
+-keep class org.lsposed.hiddenapibypass.** { *; }
+-keep class com.ontu.shizuku.** { *; }

@@ -1,0 +1,17 @@
+# Gradle & Android build artifacts
+.gradle/
+build/
+*/build/
+local.properties
+*.iml
+.idea/
+.cxx/
+*/.cxx/
+captures/
+.externalNativeBuild/
+*.jks
+*.keystore
+!debug.keystore
+# Keep generated release artifacts out of git unless explicitly released
+*.hprof
+.DS_Store
