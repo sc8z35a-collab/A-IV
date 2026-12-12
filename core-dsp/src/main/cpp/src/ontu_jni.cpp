@@ -4,6 +4,7 @@
 #include <jni.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -13,7 +14,9 @@ namespace {
 
 std::mutex gEngineMutex;
 std::unique_ptr<ontu::OntuDspPipeline> gPipeline;
+std::unique_ptr<ontu::OntuDspPipeline> gDirectPipeline;
 std::unique_ptr<ontu::OboeAudioEngine> gOboeEngine;
+std::atomic<bool> gPreferDirectTelemetry{false};
 
 ontu::OntuDspPipeline& ensurePipeline() {
     if (!gPipeline) {
@@ -21,6 +24,17 @@ ontu::OntuDspPipeline& ensurePipeline() {
         gPipeline->initialize(48000, ontu::kDefaultLdacSampleRate);
     }
     return *gPipeline;
+}
+
+ontu::OntuDspPipeline& ensureDirectPipeline() {
+    auto& mainPipe = ensurePipeline();
+    if (!gDirectPipeline) {
+        gDirectPipeline = std::make_unique<ontu::OntuDspPipeline>();
+        const auto cfg = mainPipe.getConfig();
+        gDirectPipeline->initialize(cfg.inputSampleRate, cfg.outputSampleRate);
+        gDirectPipeline->setConfig(cfg);
+    }
+    return *gDirectPipeline;
 }
 
 ontu::OboeAudioEngine& ensureOboeEngine() {
@@ -38,8 +52,9 @@ extern "C" {
 JNIEXPORT void JNICALL
 Java_com_ontu_dsp_OntuNativeEngine_nativeInit(JNIEnv*, jobject, jint inputRate, jint outputRate) {
     std::lock_guard<std::mutex> lock(gEngineMutex);
-    auto& pipe = ensurePipeline();
-    pipe.initialize(inputRate, outputRate);
+    auto& direct = ensureDirectPipeline();
+    direct.initialize(inputRate, outputRate);
+    gPreferDirectTelemetry.store(true, std::memory_order_release);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -47,7 +62,11 @@ Java_com_ontu_dsp_OntuNativeEngine_nativeStartOboeOutput(
     JNIEnv*, jobject, jint captureRate, jint targetOutputRate, jboolean lowLatencyMode) {
     std::lock_guard<std::mutex> lock(gEngineMutex);
     auto& oboe = ensureOboeEngine();
-    return oboe.start(captureRate, targetOutputRate, lowLatencyMode == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+    const bool ok = oboe.start(captureRate, targetOutputRate, lowLatencyMode == JNI_TRUE);
+    if (ok) {
+        gPreferDirectTelemetry.store(false, std::memory_order_release);
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -55,6 +74,13 @@ Java_com_ontu_dsp_OntuNativeEngine_nativeStopOboeOutput(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(gEngineMutex);
     if (gOboeEngine) {
         gOboeEngine->stop();
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_ontu_dsp_OntuNativeEngine_nativeSetOboeOutputMuted(JNIEnv*, jobject, jboolean muted) {
+    if (gOboeEngine) {
+        gOboeEngine->setOutputMuted(muted == JNI_TRUE);
     }
 }
 
@@ -89,7 +115,8 @@ Java_com_ontu_dsp_OntuNativeEngine_nativeProcessDirectFloat(
     jfloatArray outInterleaved,
     jint maxOutFrames) {
     if (!inInterleaved || !outInterleaved || inFrames <= 0 || maxOutFrames <= 0) return 0;
-    auto& pipe = ensurePipeline();
+    auto& pipe = ensureDirectPipeline();
+    gPreferDirectTelemetry.store(true, std::memory_order_release);
 
     jfloat* inPtr = env->GetFloatArrayElements(inInterleaved, nullptr);
     jfloat* outPtr = env->GetFloatArrayElements(outInterleaved, nullptr);
@@ -137,25 +164,32 @@ Java_com_ontu_dsp_OntuNativeEngine_nativeUpdateConfig(
     jint inputSampleRate,
     jint outputSampleRate) {
     std::lock_guard<std::mutex> lock(gEngineMutex);
-    auto& pipe = ensurePipeline();
-    ontu::DspConfig cfg = pipe.getConfig();
-    cfg.profile = static_cast<ontu::PerformanceProfile>(std::clamp<int>(profile, 0, 3));
-    cfg.phaseMode = static_cast<ontu::FilterPhaseMode>(std::clamp<int>(phaseMode, 0, 2));
-    cfg.bypass = (bypass == JNI_TRUE);
-    cfg.preampGainDb = preampGainDb;
-    cfg.truePeakCeilingDb = truePeakCeilingDb;
-    cfg.truePeakLimiterEnabled = (truePeakLimiterEnabled == JNI_TRUE);
-    cfg.ditherEnabled = (ditherEnabled == JNI_TRUE);
-    cfg.noiseShapingOrder = noiseShapingOrder;
-    cfg.referenceBweEnabled = (referenceBweEnabled == JNI_TRUE);
-    cfg.referenceBweMix = referenceBweMix;
-    cfg.crossfeedEnabled = (crossfeedEnabled == JNI_TRUE);
-    cfg.crossfeedAmount = crossfeedAmount;
-    cfg.firEnabled = (firEnabled == JNI_TRUE);
-    cfg.eqEnabled = (eqEnabled == JNI_TRUE);
-    if (inputSampleRate > 0) cfg.inputSampleRate = inputSampleRate;
-    if (outputSampleRate > 0) cfg.outputSampleRate = outputSampleRate;
-    pipe.setConfig(cfg);
+    auto applyTo = [&](ontu::OntuDspPipeline& target, bool preserveRates) {
+        ontu::DspConfig cfg = target.getConfig();
+        cfg.profile = static_cast<ontu::PerformanceProfile>(std::clamp<int>(profile, 0, 3));
+        cfg.phaseMode = static_cast<ontu::FilterPhaseMode>(std::clamp<int>(phaseMode, 0, 2));
+        cfg.bypass = (bypass == JNI_TRUE);
+        cfg.preampGainDb = preampGainDb;
+        cfg.truePeakCeilingDb = truePeakCeilingDb;
+        cfg.truePeakLimiterEnabled = (truePeakLimiterEnabled == JNI_TRUE);
+        cfg.ditherEnabled = (ditherEnabled == JNI_TRUE);
+        cfg.noiseShapingOrder = noiseShapingOrder;
+        cfg.referenceBweEnabled = (referenceBweEnabled == JNI_TRUE);
+        cfg.referenceBweMix = referenceBweMix;
+        cfg.crossfeedEnabled = (crossfeedEnabled == JNI_TRUE);
+        cfg.crossfeedAmount = crossfeedAmount;
+        cfg.firEnabled = (firEnabled == JNI_TRUE);
+        cfg.eqEnabled = (eqEnabled == JNI_TRUE);
+        if (!preserveRates) {
+            if (inputSampleRate > 0) cfg.inputSampleRate = inputSampleRate;
+            if (outputSampleRate > 0) cfg.outputSampleRate = outputSampleRate;
+        }
+        target.setConfig(cfg);
+    };
+    applyTo(ensurePipeline(), false);
+    if (gDirectPipeline) {
+        applyTo(*gDirectPipeline, true);
+    }
 }
 
 JNIEXPORT void JNICALL
@@ -195,6 +229,9 @@ Java_com_ontu_dsp_OntuNativeEngine_nativeSetPeqBands(
     env->ReleaseDoubleArrayElements(qArr, qa, JNI_ABORT);
 
     pipe.setPeqBands(bands);
+    if (gDirectPipeline) {
+        gDirectPipeline->setPeqBands(bands);
+    }
 }
 
 JNIEXPORT jboolean JNICALL
@@ -207,6 +244,7 @@ Java_com_ontu_dsp_OntuNativeEngine_nativeLoadFirIr(
     const jsize lenL = env->GetArrayLength(irLeft);
     if (lenL <= 0) {
         pipe.clearFirImpulseResponse();
+        if (gDirectPipeline) gDirectPipeline->clearFirImpulseResponse();
         return JNI_FALSE;
     }
     std::vector<double> vecL(static_cast<size_t>(lenL));
@@ -221,7 +259,11 @@ Java_com_ontu_dsp_OntuNativeEngine_nativeLoadFirIr(
         vecR = vecL;
     }
 
-    return pipe.loadFirImpulseResponse(vecL, vecR) ? JNI_TRUE : JNI_FALSE;
+    const bool ok = pipe.loadFirImpulseResponse(vecL, vecR);
+    if (gDirectPipeline) {
+        gDirectPipeline->loadFirImpulseResponse(vecL, vecR);
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -229,24 +271,35 @@ Java_com_ontu_dsp_OntuNativeEngine_nativeClearFirIr(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(gEngineMutex);
     auto& pipe = ensurePipeline();
     pipe.clearFirImpulseResponse();
+    if (gDirectPipeline) {
+        gDirectPipeline->clearFirImpulseResponse();
+    }
 }
 
 JNIEXPORT void JNICALL
 Java_com_ontu_dsp_OntuNativeEngine_nativeSetTestTone(JNIEnv*, jobject, jint toneMode) {
-    auto& pipe = ensurePipeline();
-    pipe.setTestToneMode(static_cast<ontu::TestToneMode>(std::clamp<int>(toneMode, 0, 3)));
+    const auto mode = static_cast<ontu::TestToneMode>(std::clamp<int>(toneMode, 0, 3));
+    ensurePipeline().setTestToneMode(mode);
+    if (gDirectPipeline) {
+        gDirectPipeline->setTestToneMode(mode);
+    }
 }
 
 JNIEXPORT void JNICALL
 Java_com_ontu_dsp_OntuNativeEngine_nativeSetThermalGuard(JNIEnv*, jobject, jint level) {
-    auto& pipe = ensurePipeline();
-    pipe.setThermalGuard(static_cast<ontu::ThermalGuardLevel>(std::clamp<int>(level, 0, 2)));
+    const auto lvl = static_cast<ontu::ThermalGuardLevel>(std::clamp<int>(level, 0, 2));
+    ensurePipeline().setThermalGuard(lvl);
+    if (gDirectPipeline) {
+        gDirectPipeline->setThermalGuard(lvl);
+    }
 }
 
 JNIEXPORT void JNICALL
 Java_com_ontu_dsp_OntuNativeEngine_nativeGetTelemetry(
     JNIEnv* env, jobject, jfloatArray outMetrics, jfloatArray outSpectrum) {
-    auto& pipe = ensurePipeline();
+    const bool useDirect = gDirectPipeline && gPreferDirectTelemetry.load(std::memory_order_acquire) &&
+        !(gOboeEngine && gOboeEngine->isRunning());
+    auto& pipe = useDirect ? *gDirectPipeline : ensurePipeline();
     const auto t = pipe.getTelemetry();
 
     if (outMetrics && env->GetArrayLength(outMetrics) >= 21) {

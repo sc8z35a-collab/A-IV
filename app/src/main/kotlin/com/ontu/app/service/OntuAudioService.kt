@@ -48,6 +48,7 @@ class OntuAudioService : MediaSessionService() {
         const val NOTIFICATION_ID = 0x0470
 
         const val ACTION_START_CAPTURE = "com.ontu.app.action.START_CAPTURE"
+        const val ACTION_START_SHIZUKU_LOOPBACK = "com.ontu.app.action.START_SHIZUKU_LOOPBACK"
         const val ACTION_START_PURE_DIRECT = "com.ontu.app.action.START_PURE_DIRECT"
         const val ACTION_STOP_CAPTURE = "com.ontu.app.action.STOP_CAPTURE"
         const val ACTION_CYCLE_PROFILE = "com.ontu.app.action.CYCLE_PROFILE"
@@ -90,6 +91,30 @@ class OntuAudioService : MediaSessionService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
+            ACTION_START_SHIZUKU_LOOPBACK -> {
+                // Pure Shizuku ROUTE_FLAG_LOOP_BACK needs ONLY mediaPlayback FGS — no MediaProjection prompt!
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    buildLiveUpdateNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+                serviceScope.launch {
+                    val cfg = OntuController.dspConfig.value
+                    val lowLat = cfg.profile == com.ontu.dsp.PerformanceProfile.VIDEO_SYNC
+                    val (ok, _) = captureEngine?.startShizukuExclusiveLoopback(cfg.outputSampleRate, lowLat)
+                        ?: (false to "CaptureEngine unavailable")
+                    if (ok) {
+                        startLiveUpdateTicker()
+                        notifyLiveUpdate()
+                    } else if (!OntuController.pureDirectState.value.isPlaying) {
+                        stopLiveUpdateTicker()
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
+            }
+
             ACTION_START_CAPTURE -> {
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Int.MIN_VALUE)
                 val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -110,13 +135,17 @@ class OntuAudioService : MediaSessionService() {
                     if (projection != null) {
                         val cfg = OntuController.dspConfig.value
                         val lowLat = cfg.profile == com.ontu.dsp.PerformanceProfile.VIDEO_SYNC
-                        captureEngine?.start(projection, cfg.outputSampleRate, lowLat)
+                        captureEngine?.startMediaProjectionCapture(projection, cfg.outputSampleRate, lowLat)
                         startLiveUpdateTicker()
                     }
                 }
             }
 
             ACTION_START_PURE_DIRECT -> {
+                // Stop system capture when Pure Direct starts so both pipelines never overlap
+                if (OntuController.captureState.value.active) {
+                    captureEngine?.stop()
+                }
                 ServiceCompat.startForeground(
                     this,
                     NOTIFICATION_ID,
@@ -204,7 +233,16 @@ class OntuAudioService : MediaSessionService() {
         val modeTitle = if (cfg.bypass) "ONTU · BYPASS (原音比較中)" else "ONTU · ${cfg.profile.label}"
         val rateK = cfg.outputSampleRate / 1000.0
         val btTag = if (bt.connected) "${bt.codecName} ${"%.1f".format(rateK)}kHz" else "${"%.1f".format(rateK)}kHz FP64"
-        val sourceTag = if (cap.active) "全アプリ稼働中" else "Pure Direct"
+        val sourceTag = when {
+            cap.active && cap.routeMode == com.ontu.app.capture.CaptureRouteMode.SHIZUKU_EXCLUSIVE_LOOPBACK ->
+                "Shizuku排他稼働"
+            cap.active && cap.antiEchoGuardEngaged ->
+                "二重音防止待機中"
+            cap.active ->
+                "無音化DSP稼働中"
+            else ->
+                "Pure Direct"
+        }
         val tempTag = "${"%.1f".format(therm.batteryTempC)}°C"
 
         // Android 17 (API 37) Live Update Semantic Color API formatting

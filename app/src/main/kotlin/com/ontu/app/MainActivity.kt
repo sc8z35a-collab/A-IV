@@ -86,7 +86,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             OntuTheme {
                 OntuRootScreen(
-                    onRequestStartSystemCapture = { startSystemCaptureFlow() },
+                    onRequestStartSystemCapture = { startSystemCaptureFlow(forceMediaProjection = false) },
+                    onRequestStartMediaProjectionFallback = { startSystemCaptureFlow(forceMediaProjection = true) },
                     onRequestStopSystemCapture = {
                         startService(
                             Intent(this, OntuAudioService::class.java).apply {
@@ -138,7 +139,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startSystemCaptureFlow() {
+    private fun startSystemCaptureFlow(forceMediaProjection: Boolean = false) {
+        // Primary Zero-Echo Path: when Shizuku is connected, launch pure ROUTE_FLAG_LOOP_BACK directly
+        // with NO MediaProjection prompt, 0% double audio, and full Spotify/DRM compatibility!
+        if (!forceMediaProjection && com.ontu.shizuku.ShizukuBridge.isConnected()) {
+            val svcIntent = Intent(this, OntuAudioService::class.java).apply {
+                action = OntuAudioService.ACTION_START_SHIZUKU_LOOPBACK
+            }
+            ContextCompat.startForegroundService(this, svcIntent)
+            return
+        }
+
+        // Fallback Path: MediaProjection AudioPlaybackCapture + Multi-Source Session Muter + Anti-Echo Gate
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {

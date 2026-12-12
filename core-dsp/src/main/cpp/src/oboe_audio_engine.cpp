@@ -37,6 +37,7 @@ bool OboeAudioEngine::start(int32_t captureSampleRate, int32_t targetOutputSampl
     inputRing_.reset();
     outputRing_.reset();
     adpfInitialized_.store(false, std::memory_order_release);
+    outputGateGain_ = outputMuted_.load(std::memory_order_acquire) ? 0.0f : 1.0f;
 
     oboe::AudioStreamBuilder builder;
     builder.setDirection(oboe::Direction::Output)
@@ -182,6 +183,22 @@ oboe::DataCallbackResult OboeAudioEngine::onAudioReady(oboe::AudioStream* audioS
     }
 
     outputRing_.read(out, neededOut);
+
+    // Click-free 5ms anti-double-audio safety gate (bypassed when test tone is explicitly active)
+    const bool shouldMute = outputMuted_.load(std::memory_order_acquire) && !pipeline_.isTestToneActive();
+    const float targetGate = shouldMute ? 0.0f : 1.0f;
+    if (outputGateGain_ != targetGate || targetGate == 0.0f) {
+        const float step = 1.0f / std::max<float>(1.0f, static_cast<float>(outRate) * 0.005f);
+        for (size_t i = 0; i < neededOut; ++i) {
+            if (outputGateGain_ < targetGate) {
+                outputGateGain_ = std::min(targetGate, outputGateGain_ + step);
+            } else if (outputGateGain_ > targetGate) {
+                outputGateGain_ = std::max(targetGate, outputGateGain_ - step);
+            }
+            out[i * 2] *= outputGateGain_;
+            out[i * 2 + 1] *= outputGateGain_;
+        }
+    }
 
     const auto endTime = std::chrono::steady_clock::now();
     const int64_t elapsedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(endTime - startTime).count();

@@ -32,6 +32,13 @@ public:
     void stop();
     bool isRunning() const noexcept { return running_.load(std::memory_order_acquire); }
 
+    /**
+     * Click-free anti-double-audio safety gate: when true (and no calibration test tone is active),
+     * smoothly fades Oboe output to silence so ONTU never plays on top of an unmuted external app.
+     */
+    void setOutputMuted(bool muted) noexcept { outputMuted_.store(muted, std::memory_order_release); }
+    bool isOutputMuted() const noexcept { return outputMuted_.load(std::memory_order_acquire); }
+
     size_t pushCapturedStereoFloat(const float* interleavedStereo, size_t numFrames) noexcept;
     size_t pushCapturedStereoPcm16(const int16_t* interleavedStereo, size_t numFrames) noexcept;
 
@@ -55,11 +62,13 @@ private:
 
     std::shared_ptr<oboe::AudioStream> stream_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> outputMuted_{false};
     std::atomic<bool> adpfInitialized_{false};
     std::atomic<int32_t> captureSampleRate_{48000};
     std::atomic<int32_t> actualOutSampleRate_{96000};
     std::atomic<bool> lowLatencyMode_{false};
     std::atomic<uint32_t> thermalCheckCounter_{0};
+    float outputGateGain_{1.0f};
 
     // Preallocated scratch buffers used strictly inside audio callback
     std::vector<float> pullBuf_;

@@ -15,6 +15,7 @@ object OntuNativeEngine {
     private external fun nativeInit(inputRate: Int, outputRate: Int)
     private external fun nativeStartOboeOutput(captureRate: Int, targetOutputRate: Int, lowLatencyMode: Boolean): Boolean
     private external fun nativeStopOboeOutput()
+    private external fun nativeSetOboeOutputMuted(muted: Boolean)
     private external fun nativePushCapturedFloat(stereoInterleaved: FloatArray, numFrames: Int): Int
     private external fun nativePushCapturedPcm16(stereoInterleaved: ShortArray, numFrames: Int): Int
     private external fun nativeProcessDirectFloat(
@@ -67,6 +68,10 @@ object OntuNativeEngine {
 
     fun stopOboeOutput() {
         nativeStopOboeOutput()
+    }
+
+    fun setOboeOutputMuted(muted: Boolean) {
+        nativeSetOboeOutputMuted(muted)
     }
 
     fun pushCapturedFloat(stereoInterleaved: FloatArray, numFrames: Int): Int {

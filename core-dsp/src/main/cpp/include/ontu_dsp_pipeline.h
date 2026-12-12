@@ -52,6 +52,7 @@ public:
     void clearFirImpulseResponse();
 
     void setTestToneMode(TestToneMode mode) noexcept;
+    bool isTestToneActive() const noexcept { return testToneMode_.load(std::memory_order_relaxed) != 0; }
     void setThermalGuard(ThermalGuardLevel level);
 
     /**

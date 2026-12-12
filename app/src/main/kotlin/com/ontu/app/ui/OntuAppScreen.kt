@@ -103,6 +103,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun OntuRootScreen(
     onRequestStartSystemCapture: () -> Unit,
+    onRequestStartMediaProjectionFallback: () -> Unit,
     onRequestStopSystemCapture: () -> Unit,
     onRequestOpenLocalFile: () -> Unit,
     onRequestImportFirWav: () -> Unit,
@@ -166,7 +167,9 @@ fun OntuRootScreen(
             when (selectedTab) {
                 0 -> EngineDashboardTab(
                     onStartCapture = onRequestStartSystemCapture,
-                    onStopCapture = onRequestStopSystemCapture
+                    onStartMediaProjectionFallback = onRequestStartMediaProjectionFallback,
+                    onStopCapture = onRequestStopSystemCapture,
+                    onOpenSetupTab = { selectedTab = 3 }
                 )
                 1 -> PureDirectPlayerTab(
                     onOpenFile = onRequestOpenLocalFile,
@@ -185,7 +188,9 @@ fun OntuRootScreen(
 @Composable
 private fun EngineDashboardTab(
     onStartCapture: () -> Unit,
-    onStopCapture: () -> Unit
+    onStartMediaProjectionFallback: () -> Unit,
+    onStopCapture: () -> Unit,
+    onOpenSetupTab: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val cfg by OntuController.dspConfig.collectAsState()
@@ -255,6 +260,16 @@ private fun EngineDashboardTab(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val isShizukuExclusive = cap.active &&
+                cap.routeMode == com.ontu.app.capture.CaptureRouteMode.SHIZUKU_EXCLUSIVE_LOOPBACK
+            val btnSubtitle = when {
+                isShizukuExclusive -> "Shizuku排他稼働 (二重音ゼロ)"
+                cap.active && cap.antiEchoGuardEngaged -> "二重音防止待機中 (タップで停止)"
+                cap.active -> "無音化済 ${cap.mutedSessionCount}セッション (停止)"
+                shizuku.status == ShizukuStatus.CONNECTED -> "Shizuku排他モード (二重音ゼロ)"
+                else -> "Spotify / YouTube / 動画対応"
+            }
+
             Button(
                 onClick = { if (cap.active) onStopCapture() else onStartCapture() },
                 modifier = Modifier
@@ -262,7 +277,11 @@ private fun EngineDashboardTab(
                     .height(54.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (cap.active) OntuColors.HiResEmerald else OntuColors.ReferenceCyan,
+                    containerColor = when {
+                        cap.active && cap.antiEchoGuardEngaged -> OntuColors.UnleashedGold
+                        cap.active -> OntuColors.HiResEmerald
+                        else -> OntuColors.ReferenceCyan
+                    },
                     contentColor = Color.Black
                 )
             ) {
@@ -275,8 +294,10 @@ private fun EngineDashboardTab(
                         fontSize = 13.sp
                     )
                     Text(
-                        text = if (cap.active) "タップで停止 (${cap.mutedSessionCount}セッション捕捉)" else "Spotify / YouTube / 動画対応",
-                        fontSize = 9.sp
+                        text = btnSubtitle,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -308,6 +329,78 @@ private fun EngineDashboardTab(
                         fontSize = 9.sp,
                         color = OntuColors.TextSecondary
                     )
+                }
+            }
+        }
+
+        // Zero-Echo Capture Route Status / Anti-Double-Audio Safety Guard Banner
+        if (cap.active || cap.lastDiagnosticError.isNotBlank()) {
+            val isGuard = cap.active && cap.antiEchoGuardEngaged
+            val isExclusive = cap.active &&
+                cap.routeMode == com.ontu.app.capture.CaptureRouteMode.SHIZUKU_EXCLUSIVE_LOOPBACK
+            val accent = when {
+                isExclusive -> OntuColors.HiResEmerald
+                isGuard || !cap.active -> OntuColors.UnleashedGold
+                else -> OntuColors.ReferenceCyan
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.10f)),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = when {
+                            isExclusive -> "✓ Shizuku 完全排他ループバック稼働中（二重音 0% · 全アプリ対応）"
+                            isGuard -> "⚠ 二重再生防止ガード作動中（ONTU出力を一時無音化中）"
+                            cap.active -> "✓ 無音化キャプチャ稼働中（${cap.mutedSessionCount}セッションを -200dB 無音化済）"
+                            else -> "⚠ 排他ループバック開始エラー"
+                        },
+                        color = accent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = when {
+                            isExclusive -> "他アプリの音声出力をOSレベルで完全にONTUへ分離転送しています。原音と二重になることはありません。"
+                            isGuard -> "元アプリの無音化を確認できるまで二重エコーを防ぐためONTU出力を自動待機しています（検知:${cap.detectedSessionCount} / 無音化:${cap.mutedSessionCount}）。SETUPタブからShizukuを接続すると全アプリで完全排他（二重音ゼロ）になります。"
+                            cap.active -> cap.statusMessage
+                            else -> "詳細: ${cap.lastDiagnosticError}"
+                        },
+                        color = OntuColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp
+                    )
+                    if (isGuard && cap.lastDiagnosticError.isNotBlank()) {
+                        Text(
+                            text = "診断: ${cap.lastDiagnosticError}",
+                            color = OntuColors.TextMuted,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    if (isGuard || !cap.active) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (shizuku.status != ShizukuStatus.CONNECTED) {
+                                OutlinedButton(
+                                    onClick = onOpenSetupTab,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    border = BorderStroke(1.dp, OntuColors.ReferenceCyan)
+                                ) {
+                                    Text("SETUP で Shizuku 接続", fontSize = 10.sp, color = OntuColors.ReferenceCyan)
+                                }
+                            }
+                            if (!cap.active) {
+                                OutlinedButton(
+                                    onClick = onStartMediaProjectionFallback,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                ) {
+                                    Text("互換モード(MediaProjection)で開始", fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1033,7 +1126,7 @@ private fun SetupWizardTab() {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Shizuku を連携すると以下が自動化されます：\n• 他アプリ音声のクリーン無音化（二重エコー完全ゼロ）\n• WH-H800 LDAC 96kHz / 24-bit / 990kbps ワンタップ固定\n• 動画アプリ自動検知 → Video Sync (<10ms) 自動切替",
+                text = "Shizuku を連携すると以下が自動化されます：\n• OS排他ループバック (ROUTE_FLAG_LOOP_BACK)：元アプリ音声を完全にONTUへ分離転送（二重エコー 0% · 画面録画ポップアップ不要 · Spotify/Apple Music等の全アプリ対応）\n• WH-H800 LDAC 96kHz / 24-bit / 990kbps ワンタップ固定\n• 動画アプリ自動検知 → Video Sync (<10ms) 自動切替",
                 color = OntuColors.TextSecondary,
                 fontSize = 11.5.sp,
                 lineHeight = 17.sp

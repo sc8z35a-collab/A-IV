@@ -16,8 +16,8 @@ android {
         applicationId = "com.ontu.app"
         minSdk = 35
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0-pocof7-a17"
+        versionCode = 2
+        versionName = "1.0.1-pocof7-a17"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

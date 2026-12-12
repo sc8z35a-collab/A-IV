@@ -170,7 +170,7 @@ object ShizukuBridge {
                 .daemon(false)
                 .processNameSuffix("ontu_priv")
                 .debuggable(false)
-                .version(1)
+                .version(2)
             Shizuku.bindUserService(args, serviceConnection)
         } catch (t: Throwable) {
             _state.value = _state.value.copy(
@@ -181,6 +181,29 @@ object ShizukuBridge {
     }
 
     fun isConnected(): Boolean = privilegedService != null
+
+    /**
+     * Starts pure ROUTE_FLAG_LOOP_BACK exclusive system audio capture inside Shizuku UID 2000.
+     * Returns the read-end ParcelFileDescriptor streaming 48kHz stereo PCM16 (zero double audio!).
+     */
+    suspend fun startExclusiveLoopback(
+        clientToken: IBinder,
+        sampleRate: Int = 48000
+    ): Pair<android.os.ParcelFileDescriptor?, String> = withContext(Dispatchers.IO) {
+        val svc = privilegedService ?: return@withContext (null to "Shizuku 未接続")
+        val pfd = runCatching { svc.startExclusiveLoopback(clientToken, sampleRate) }.getOrNull()
+        val err = if (pfd == null) {
+            runCatching { svc.lastLoopbackError }.getOrDefault("AudioPolicy 開始失敗")
+        } else {
+            ""
+        }
+        pfd to err
+    }
+
+    fun stopExclusiveLoopback() {
+        val svc = privilegedService ?: return
+        runCatching { svc.stopExclusiveLoopback() }
+    }
 
     /**
      * Locks Sony WH-H800 to LDAC 96kHz / 24-bit / 990kbps Sound Quality Priority (codecSpecific1 = 1000).
@@ -236,10 +259,14 @@ object ShizukuBridge {
         res
     }
 
-    suspend fun getActiveExternalAudioSessions(selfPackage: String): IntArray = withContext(Dispatchers.IO) {
-        val svc = privilegedService ?: return@withContext IntArray(0)
-        runCatching { svc.getActiveExternalAudioSessionIds(selfPackage) }.getOrDefault(IntArray(0))
-    }
+    suspend fun getActiveExternalAudioSessions(selfPackage: String, selfUid: Int = android.os.Process.myUid()): IntArray =
+        withContext(Dispatchers.IO) {
+            val svc = privilegedService ?: return@withContext IntArray(0)
+            runCatching { svc.getActiveExternalAudioSessionIdsV2(selfPackage, selfUid) }
+                .getOrElse {
+                    runCatching { svc.getActiveExternalAudioSessionIds(selfPackage) }.getOrDefault(IntArray(0))
+                }
+        }
 
     suspend fun getForegroundPackageName(): String = withContext(Dispatchers.IO) {
         val svc = privilegedService ?: return@withContext ""
